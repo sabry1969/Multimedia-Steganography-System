@@ -1,55 +1,58 @@
+import math
+import numpy as np
 from PIL import Image
 
-
-def _text_to_bits(text: str) -> str:
-    data = text.encode("utf-8") + b"\x00"
-    return "".join(f"{byte:08b}" for byte in data)
+from core.binary_utils import EOF_DELIMITER, binary_to_text, text_to_binary
 
 
-def _bits_to_text(bits: str) -> str:
-    chars = bytearray()
-    for i in range(0, len(bits) - 7, 8):
-        byte = int(bits[i : i + 8], 2)
-        if byte == 0:
-            break
-        chars.append(byte)
-    return chars.decode("utf-8", errors="ignore")
-
-
-def hide_text(image_path: str, secret_text: str, output_path: str) -> str:
+def encode_image(image_path: str, secret_text: str, output_path: str) -> dict:
     img = Image.open(image_path).convert("RGB")
-    pixels = list(img.getdata())
-    bits = _text_to_bits(secret_text)
+    arr = np.array(img, dtype=np.uint8)
+    flat = arr.reshape(-1)
 
-    max_bits = len(pixels) * 3
-    if len(bits) > max_bits:
-        raise ValueError("Secret text is too large for the image capacity.")
+    bits = text_to_binary(secret_text + EOF_DELIMITER)
+    num_bits = len(bits)
+    max_bits = len(flat)
 
-    new_pixels = []
-    bit_idx = 0
-    total_bits = len(bits)
+    if num_bits > max_bits:
+        raise ValueError(
+            f"Message is too large for this image ({num_bits} > {max_bits})."
+        )
 
-    for r, g, b in pixels:
-        channels = [r, g, b]
-        for c in range(3):
-            if bit_idx < total_bits:
-                channels[c] = (channels[c] & ~1) | int(bits[bit_idx])
-                bit_idx += 1
-        new_pixels.append(tuple(channels))
+    bit_arr = np.fromiter((1 if b == "1" else 0 for b in bits), dtype=np.uint8, count=num_bits)
 
-    stego_img = Image.new(img.mode, img.size)
-    stego_img.putdata(new_pixels)
+    sample_before = flat[:5].tolist()
+
+    modified_flat = flat.copy()
+    modified_flat[:num_bits] = (modified_flat[:num_bits] & np.uint8(0xFE)) | bit_arr
+
+    sample_after = modified_flat[:5].tolist()
+
+    stego_arr = modified_flat.reshape(arr.shape)
+    stego_img = Image.fromarray(stego_arr, mode="RGB")
     stego_img.save(output_path, format="PNG")
-    return output_path
+
+    pixels_modified = int(math.ceil(num_bits / 3))
+
+    return {
+        "status": "success",
+        "output_path": output_path,
+        "text_bits": bits,
+        "pixels_modified": pixels_modified,
+        "sample_before": sample_before,
+        "sample_after": sample_after,
+    }
 
 
-def extract_text(stego_image_path: str) -> str:
+def decode_image(stego_image_path: str) -> str:
     img = Image.open(stego_image_path).convert("RGB")
-    pixels = list(img.getdata())
+    arr = np.array(img, dtype=np.uint8)
+    flat = arr.reshape(-1)
 
-    bits = []
-    for r, g, b in pixels:
-        for channel in (r, g, b):
-            bits.append(str(channel & 1))
+    lsb_bits = flat & np.uint8(1)
+    bits_str = "".join("1" if val else "0" for val in lsb_bits)
 
-    return _bits_to_text("".join(bits))
+    decoded_text = binary_to_text(bits_str)
+    if EOF_DELIMITER in decoded_text:
+        return decoded_text.split(EOF_DELIMITER, 1)[0]
+    return decoded_text
